@@ -112,6 +112,38 @@ assign a unique client identifier, which avoids client-id takeover conflicts if 
 previous interrupted process is still disconnecting or reconnecting. Set
 `clientId = "..."` only when a stable MQTT client identity is required.
 
+### Logging
+
+`logLevel` is one of `Debug`, `Info`, `Warning` and `Error`, and defaults to
+`Info`. Keep `Info` on constrained hosts: it is quiet in steady state, whereas
+`Debug` reports every MQTT message and every ESPresense delta.
+
+Output goes to stdout. Under a systemd unit that means journald, and on a
+typical Debian or Ubuntu host rsyslog then copies the same lines into
+`/var/log/syslog`, so each line is written to disk twice. If the host logs to
+the same storage it is powered from — a Raspberry Pi with a bus-powered USB SSD,
+say — cap the journal before log volume turns into current draw:
+
+```
+# /etc/systemd/journald.conf
+SystemMaxUse=200M
+```
+
+### Mackerel metrics
+
+```toml
+[mackerel]
+service = "Home"
+apiKey = "..."
+interval = "30s"
+```
+
+`interval` is how often queued metrics are posted, defaulting to 30 s. Mackerel
+stores service metrics at one-minute resolution, so a shorter interval buys no
+detail and only repeats the HTTPS round trip — which is not free on a Raspberry
+Pi. A batch that cannot be delivered after three attempts is dropped, and the
+metrics queued since then go out on the next pass.
+
 ### Auto-unlock confirmation
 
 `unlock.approach` retains its existing OR semantics. Optional `unlock.confirm`

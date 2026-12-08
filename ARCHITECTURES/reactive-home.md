@@ -5,7 +5,9 @@ The MQTT stage parses ESPresense and Sesame events and tracks configured MQTT
 switch states. Resampling buffers carry pending device events and the latest
 switch snapshot into the heartbeat stage, which drives expiry, autolock, room
 unlock rules, and scheduled switches. Mackerel reporting runs concurrently with
-this network.
+this network; see [Mackerel reporting](#mackerel-reporting) and
+[Diagnostic logging](#diagnostic-logging) for their cost contracts, which matter
+on the Raspberry Pi target.
 
 An optional SwitchBot sensor network runs alongside this MQTT network on its own
 finite-scan Rhine clock. It starts even while the broker is connecting. Its
@@ -74,6 +76,58 @@ raw approach still prevents qualifying a new vacancy. Dismissal release continue
 to revoke qualification even while waiting for confirmation. `UnlockFeedback`
 reports the raw `near` flag and the independent `confirmed` flag (true for an
 empty list). Configuration changes require a service restart.
+
+## Mackerel Reporting
+
+`Home.Reactive.Metrics.Mackerel` holds the configuration surface and the HTTP
+details; `Home.Reactive.App.reportMackerelMetrics` owns the reporting thread.
+The MQTT stage enqueues metrics on an unbounded `TQueue`, and the reporter
+flushes and posts the whole queue on each pass.
+
+Two properties of this path are load contracts, not implementation details,
+because the production target is a Raspberry Pi 3B+ whose power budget is tight
+enough that CPU shows up as under-voltage throttling:
+
+- **One shared HTTP manager.** `mackerelOptions` sets the manager from
+  `Network.HTTP.Client.TLS.getGlobalManager`. `wreq`'s `defaults` leaves the
+  manager unset, which makes every request build its own; and because
+  `tlsManagerSettings` carries no connection context, every new connection then
+  re-reads and re-parses the whole system certificate store before the TLS
+  handshake. Measured on the Pi, posting with `defaults` cost about two thirds
+  of the process's total CPU. Any new outbound HTTP must share a manager the
+  same way.
+- **`mackerel.interval` governs the posting rate**, defaulting to
+  `defaultMackerelInterval` (30 s). Mackerel stores service metrics at
+  one-minute resolution, so a shorter interval buys no detail and only repeats
+  the round trip.
+
+Failure handling is bounded on both axes. `postMackerelBatch` makes at most
+`mackerelMaxAttempts` attempts with jittered backoff and then drops the batch,
+so an outage cannot pin the reporter on a stale batch while the queue grows.
+Consecutive failures are logged on the first failure and then every
+`mackerelFailureLogEvery` batches, with a single recovery line afterwards.
+`renderMackerelError` renders the failure in one line and never includes the
+`Request`: `show` on an `HttpException` prints the request headers, which carry
+the API key, so the old behaviour wrote the credential into the system log on
+every failure. The configured key is also scrubbed from the rendered text in
+case a transport error quotes a header back.
+
+## Diagnostic Logging
+
+`logLevel` selects the minimum level for `Home.Reactive.App.display`, defaulting
+to `Info`. `Info` is expected to be quiet in steady state: a successful metric
+post logs at `Debug`, not `Info`.
+
+The heartbeat ticks twice a second, so anything it logs unconditionally is
+written tens of thousands of times a day. Per-tick diagnostics of state that
+usually does not change — the MQTT switch snapshot and the unlock feedback —
+are routed through `Home.Reactive.Utils.changesS`, which passes a value only on
+the first tick and whenever it differs from the previous tick. New heartbeat
+diagnostics should follow that pattern rather than logging on every tick.
+
+Output goes to stdout, which on the deployment target means journald and,
+through it, `/var/log/syslog` as well, both on the USB SSD. Log volume is
+therefore disk writes on the power-constrained bus, not just disk space.
 
 ## Scheduled MQTT Switches
 

@@ -28,10 +28,8 @@ import Control.Concurrent.STM qualified as STM
 import Control.Exception (throwIO)
 import Control.Exception.Safe (SomeException, handleAny)
 import Control.Exception.Safe qualified as E
-import Control.Lens ((&), (.~))
 import Control.Monad (forM_)
 import Control.Monad qualified as M
-import Control.Monad.Fix (fix)
 import Control.Monad.Trans.Class (lift)
 import Data.Aeson qualified as A
 import Data.Functor (void)
@@ -68,6 +66,7 @@ import Home.Reactive.Sesame5
 import Home.Reactive.SwitchBot
 import Home.Reactive.SwitchBot.Runtime (runSwitchBot)
 import Home.Reactive.Unlock
+import Home.Reactive.Utils (changesS)
 import Options.Applicative qualified as Opts
 import System.Random (randomRIO)
 import Toml hiding (first, map)
@@ -285,7 +284,11 @@ processHeartbeat roomTimeout switches = proc tick -> do
       mdelta <- hoistClSF withESPConfig espresenseDeltaS -< tick.tickESP
       void $ mapMaybe (arrMCl $ display Debug . T.show) -< mdelta
       snapshot <- hoistClSF withESPConfig aggregateESPresenseDeltaS -< mdelta
-      void $ arrMCl (display Debug . ("Mqtt Snapshot: " <>) . T.show) -< tick.tickMqttSnapshot
+      -- The heartbeat ticks twice a second, so reporting the switch snapshot
+      -- and the unlock feedback on every tick repeats unchanged state tens of
+      -- thousands of times a day. Report them when they actually change.
+      switchesChanged <- changesS -< tick.tickMqttSnapshot
+      void $ mapMaybe (arrMCl $ display Debug . ("Mqtt Snapshot: " <>) . T.show) -< switchesChanged
       void $ mapMaybe (arrMCl $ display Debug . T.show) -< snapshot <$ mdelta
       cfg <- constMCl (asks @HomeEnv (.unlock)) -< ()
       case cfg of
@@ -293,7 +296,8 @@ processHeartbeat roomTimeout switches = proc tick -> do
         Just {} -> do
           -- FIXME: too dirty!
           (fb, result) <- hoistClSF withUnlockConfig (unlockFeedbackS roomTimeout) -< (tick.tickMqttSnapshot, snapshot)
-          arrMCl (display Debug . ("ESP feedback: " <>) . T.show) -< fb
+          feedbackChanged <- changesS -< fb
+          void $ mapMaybe (arrMCl $ display Debug . ("ESP feedback: " <>) . T.show) -< feedbackChanged
           void $ mapMaybe (arrMCl $ display Debug . ("ESPUnlock: " <>) . T.show) -< result
           void $ mapMaybe (hoistClSF withSesameConfig $ hoistClSF withUnlockConfig $ arrMCl handleUnlockEvent) -< result
 
@@ -366,40 +370,88 @@ application = do
   switches <- asks @HomeEnv (foldMap (.scheduled_switches) . (.mqttDevices))
   flow (mainLoop roomTimeout switches) `concurrently_` reportMackerelMetrics
 
+{- | Attempts spent on one metric batch before it is dropped.
+
+The reporter used to retry a single batch forever. During a network outage
+that pins the thread on a stale batch while fresh metrics keep arriving, so the
+queue grows without bound and every attempt pays for a connection and writes
+two log lines. Dropping the batch costs a gap in a graph that the outage would
+have left anyway.
+-}
+mackerelMaxAttempts :: Int
+mackerelMaxAttempts = 3
+
+{- | After the first failure of an outage, log only every n-th consecutive
+failed batch. An outage would otherwise write a line for every batch for as
+long as it lasts.
+-}
+mackerelFailureLogEvery :: Int
+mackerelFailureLogEvery = 20
+
+{- | Post one batch, retrying a few times with jittered backoff. Returns the
+reason for the last failure if the batch could not be delivered at all.
+-}
+postMackerelBatch ::
+  (Concurrent :> es, Wreq :> es) =>
+  MackerelConfig ->
+  W.Options ->
+  String ->
+  [MackerelMetrics] ->
+  Eff es (Maybe T.Text)
+postMackerelBatch cfg opts url metrics = go mackerelMaxAttempts 500
+  where
+    go !attemptsLeft !backoff =
+      E.tryAny (W.postWith opts url $ A.encode metrics) >>= \case
+        Right {} -> pure Nothing
+        Left exc
+          | attemptsLeft <= 1 -> pure $ Just $ renderMackerelError cfg exc
+          | otherwise -> do
+              wait <- unsafeEff_ $ randomRIO (backoff `div` 2, backoff)
+              threadDelay $ wait * 1000
+              go (attemptsLeft - 1) (min 4_000 $ backoff * 2)
+
 reportMackerelMetrics ::
   ( Concurrent :> es
   , Wreq :> es
   , Reader HomeEnv :> es
   , Console :> es
+  , IOE :> es
   ) =>
   Eff es ()
 reportMackerelMetrics = do
   cfg <- asks @HomeEnv (.mackerel)
-  case cfg of
-    Nothing -> pure ()
-    Just MackerelConfig {..} -> M.forever do
-      threadDelay 1_500_000 -- 1.5 seconds
-      let url = "https://api.mackerelio.com/api/v0/services/" <> T.unpack service <> "/tsdb"
-          opts =
-            W.defaults
-              & W.header "X-Api-Key" .~ [TE.encodeUtf8 apiKey]
-              & W.header "Content-Type" .~ ["application/json"]
-      metrics <- atomically . flushTQueue =<< asks @HomeEnv (.mackerelMetricsQueue)
-      if null metrics
-        then pure ()
-        else
-          500 & fix \self !n -> do
-            eith <- E.tryAny $ W.postWith opts url $ A.encode metrics
-            case eith of
-              Left exc -> do
-                display Error $ "Failed to report metrics to Mackerel: " <> T.pack (show exc)
-                wait <- unsafeEff_ $ randomRIO (500, n)
-                display Error $ "Retrying in " <> T.pack (show wait) <> " msecs..."
-                threadDelay $ wait * 1000
-                self (min 6_400 $ n * 2)
-              Right {} -> do
-                display Info $ "Successfully reported " <> T.pack (show (length metrics)) <> " metrics to Mackerel."
-                pure ()
+  forM_ cfg \mackerel -> do
+    -- Built once: see 'mackerelOptions' for why a per-request manager is
+    -- ruinously expensive on this hardware.
+    opts <- liftIO $ mackerelOptions mackerel
+    queue <- asks @HomeEnv (.mackerelMetricsQueue)
+    let url = mackerelUrl mackerel
+        interval = round $ 1e6 * (mackerelInterval mackerel).seconds
+        reportLoop !failures = do
+          threadDelay interval
+          metrics <- atomically $ flushTQueue queue
+          if null metrics
+            then reportLoop failures
+            else
+              postMackerelBatch mackerel opts url metrics >>= \case
+                Nothing -> do
+                  M.when (failures > 0) $
+                    display Error $
+                      "Mackerel reporting recovered after " <> T.show failures <> " failed batches."
+                  display Debug $
+                    "Successfully reported " <> T.show (length metrics) <> " metrics to Mackerel."
+                  reportLoop 0
+                Just reason -> do
+                  M.when (failures `mod` mackerelFailureLogEvery == 0) $
+                    display Error $
+                      "Failed to report "
+                        <> T.show (length metrics)
+                        <> " metrics to Mackerel, dropping the batch (consecutive failures: "
+                        <> T.show (failures + 1)
+                        <> "): "
+                        <> reason
+                  reportLoop (failures + 1)
+    reportLoop (0 :: Int)
 
 initializeESPresense :: (Mqtt :> es, Reader HomeEnv :> es) => Eff es ()
 initializeESPresense = do
