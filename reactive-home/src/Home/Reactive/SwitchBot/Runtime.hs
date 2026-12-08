@@ -25,8 +25,7 @@ import Home.Reactive.Orphans ()
 import Home.Reactive.Sensor
 import Home.Reactive.SwitchBot
 import Home.Reactive.SwitchBot.Scanner
-import Network.HTTP.Client (newManager)
-import Network.HTTP.Client.TLS (tlsManagerSettings)
+import Network.HTTP.Client.TLS (newTlsManager)
 import Network.SwitchBot.Advertisement qualified
 #ifdef SWITCHBOT_BLUEZ
 import Network.SwitchBot.Bluez (withScanner, isDiscoveryFailure, recoverDiscovery)
@@ -108,7 +107,12 @@ runSwitchBotWithScan cfg hometrics relay report observe rawScan recover = do
         delaySeconds (reportInterval cfg).seconds
         deliverPending (staleAfter cfg) pending send (report . ((label <> ": ") <>))
       httpWorker = forM_ hometrics $ \hc -> do
-        manager <- liftIO $ newManager tlsManagerSettings
+        -- 'newTlsManager', not 'newManager tlsManagerSettings': the latter
+        -- leaves the connection context unset, so every new connection
+        -- re-parses the system certificate store before the handshake. That
+        -- costs nothing against a plain-HTTP endpoint and a great deal against
+        -- an HTTPS one.
+        manager <- newTlsManager
         deliver "Hometrics delivery failed; will retry" httpPending (liftIO . postHometrics manager hc httpSensors)
       mqttWorker = forM_ relay $ deliver "SwitchBot MQTT delivery failed; will retry" mqttPending
   flow network `concurrently_` httpWorker `concurrently_` mqttWorker

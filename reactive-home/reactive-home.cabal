@@ -147,9 +147,11 @@ test-suite reactive-home-test
     Home.Reactive.AutoLockTest
     Home.Reactive.ESPresenseTest
     Home.Reactive.Metrics.HometricsTest
+    Home.Reactive.Metrics.MackerelTest
     Home.Reactive.ScheduledSwitchTest
     Home.Reactive.SwitchBot.ScannerTest
     Home.Reactive.SwitchBotTest
+    Home.Reactive.UtilsTest
 
   build-tool-depends:
     tasty-discover:tasty-discover
@@ -168,6 +170,7 @@ test-suite reactive-home-test
     hasquitto-effectful,
     http-client,
     http-types,
+    lens,
     reactive-home,
     rhine,
     switchbot-core,
@@ -180,3 +183,4 @@ test-suite reactive-home-test
     unordered-containers,
     wai,
     warp,
+    wreq,

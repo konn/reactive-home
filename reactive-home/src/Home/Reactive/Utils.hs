@@ -19,6 +19,7 @@ module Home.Reactive.Utils (
   effReaderS,
   movingAverageS_,
   catMaybesS,
+  changesS,
   (<%~>),
 ) where
 
@@ -105,6 +106,16 @@ effReaderS ::
 effReaderS =
   hoistS (\act -> MTL.runReaderT (commuteReaders act) =<< lift EffR.ask)
     . readerS
+
+{- | Pass the input through only when it differs from the previous tick's
+value, and on the very first tick. Periodic diagnostics can then be wired
+through 'mapMaybe' so that unchanged state is reported once instead of on
+every tick of a fast clock.
+-}
+changesS :: (Eq a, Monad m) => ClSF m cl a (Maybe a)
+changesS = feedback Nothing proc (x, prev) -> do
+  let !changed = if prev == Just x then Nothing else Just x
+  returnA -< (changed, Just x)
 
 catMaybesS ::
   (Monad m) =>

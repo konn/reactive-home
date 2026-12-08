@@ -4,7 +4,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TypeApplications #-}
 
-module Home.Reactive.AppTest (test_configParsing, test_mqttConfigJson, test_unlockConfig) where
+module Home.Reactive.AppTest (test_configParsing, test_mqttConfigJson, test_unlockConfig, test_mackerelConfig) where
 
 import Data.Aeson qualified as A
 import Data.HashMap.Strict qualified as HM
@@ -12,6 +12,7 @@ import Data.Text qualified as T
 import Home.Reactive.App (Config (..))
 import Home.Reactive.ESPresense (seconds)
 import Home.Reactive.MQTT (MqttDevices (..), MqttScheduledSwitch (..), mqttTopicFilters)
+import Home.Reactive.Metrics.Mackerel (MackerelConfig (..), defaultMackerelInterval, mackerelInterval)
 import Home.Reactive.Sesame5 (AutoLockDismissCondition (..), SesameConfig (..), SesameDevice (..), SesameUUID (..))
 import Home.Reactive.Unlock (ConfirmationCondition (..), UnlockConfig (..))
 import Test.Tasty (TestTree, testGroup)
@@ -290,6 +291,37 @@ mqttCombinedSwitchToml =
        interval = "5m"
        on_duration = "10s"
        """
+
+test_mackerelConfig :: TestTree
+test_mackerelConfig =
+  testGroup
+    "mackerel config"
+    [ testCase "a section without interval still parses and takes the default" $
+        ((.mackerel) <$> decodeExact (genericCodec @Config) mackerelToml)
+          @?= Right (Just MackerelConfig {service = "Home", apiKey = "secret", interval = Nothing})
+    , testCase "the default applies to a section without interval" $
+        (fmap mackerelInterval . (.mackerel) <$> decodeExact (genericCodec @Config) mackerelToml)
+          @?= Right (Just defaultMackerelInterval)
+    , testCase "an explicit interval is read" $
+        (fmap mackerelInterval . (.mackerel) <$> decodeExact (genericCodec @Config) (mackerelToml <> "interval = \"45s\"\n"))
+          @?= Right (Just (seconds 45))
+    , testCase "an unparsable interval is rejected rather than ignored" $
+        case decodeExact (genericCodec @Config) (mackerelToml <> "interval = \"soon\"\n") of
+          Left {} -> pure ()
+          Right cfg -> assertFailure $ "expected a decode failure, got: " <> show ((.mackerel) cfg)
+    ]
+
+mackerelToml :: T.Text
+mackerelToml =
+  """
+  host = "localhost"
+  port = 1883
+
+  [mackerel]
+  service = "Home"
+  apiKey = "secret"
+  """
+    <> "\n"
 
 dismissSwitchToml :: T.Text
 dismissSwitchToml =
