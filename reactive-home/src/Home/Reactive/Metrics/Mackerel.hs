@@ -32,7 +32,6 @@ import Data.Aeson qualified as A
 import Data.DList qualified as DL
 import Data.Functor (void)
 import Data.Generics.Labels ()
-import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
@@ -70,9 +69,21 @@ reporter used to post every 1.5 seconds, forty times per stored data point.
 defaultMackerelInterval :: Duration
 defaultMackerelInterval = seconds 30
 
--- | The configured posting interval, or 'defaultMackerelInterval'.
+{- | The configured posting interval, or 'defaultMackerelInterval'.
+
+Clamped to at least 'minimumMackerelInterval'. The duration codec accepts zero,
+and a zero delay between passes would turn the reporter into a spin loop on the
+very hardware this interval exists to spare.
+-}
 mackerelInterval :: MackerelConfig -> Duration
-mackerelInterval = fromMaybe defaultMackerelInterval . (.interval)
+mackerelInterval cfg =
+  case cfg.interval of
+    Nothing -> defaultMackerelInterval
+    Just configured -> max minimumMackerelInterval configured
+
+-- | Floor for 'mackerelInterval'.
+minimumMackerelInterval :: Duration
+minimumMackerelInterval = seconds 1
 
 postMackerelS ::
   ( Wreq :> es

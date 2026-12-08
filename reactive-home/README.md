@@ -129,11 +129,11 @@ apiKey = "..."
 interval = "30s"
 ```
 
-`interval` is how often queued metrics are posted, defaulting to 30 s. Mackerel
-stores service metrics at one-minute resolution, so a shorter interval buys no
-detail and only repeats the HTTPS round trip — which is not free on a Raspberry
-Pi. A batch that cannot be delivered after three attempts is dropped, and the
-metrics queued since then go out on the next pass.
+`interval` is how often queued metrics are posted, defaulting to 30 s and never
+shorter than 1 s. Mackerel stores service metrics at one-minute resolution, so a
+shorter interval buys no detail and only repeats the HTTPS round trip — which is
+not free on a Raspberry Pi. A batch that cannot be delivered after three
+attempts is dropped, and the metrics queued since then go out on the next pass.
 
 ### Auto-unlock confirmation
 

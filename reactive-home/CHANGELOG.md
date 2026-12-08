@@ -15,7 +15,9 @@ and this project adheres to the
   time.
 - Add `mackerel.interval`, defaulting to 30 s, in place of the fixed 1.5 s
   posting rate. Mackerel stores service metrics at one-minute resolution, so
-  the old rate repeated the round trip forty times per stored point.
+  the old rate repeated the round trip forty times per stored point. The
+  configured value is clamped to at least 1 s, since the duration codec accepts
+  zero and a zero delay would spin.
 - Render a failed Mackerel post in one line, without the request and with the
   configured key scrubbed.
 - Bound Mackerel failure handling: at most three attempts per batch before it

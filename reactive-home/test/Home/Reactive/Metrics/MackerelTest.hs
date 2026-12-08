@@ -85,6 +85,10 @@ test_mackerelInterval =
         defaultMackerelInterval @?= seconds 30
     , testCase "an explicit interval wins" $
         mackerelInterval config {interval = Just (seconds 5)} @?= seconds 5
+    , testCase "a zero interval is clamped, so the reporter cannot spin" $
+        mackerelInterval config {interval = Just (seconds 0)} @?= seconds 1
+    , testCase "a negative interval is clamped too" $
+        mackerelInterval config {interval = Just (seconds (-10))} @?= seconds 1
     ]
 
 test_mackerelOptions :: TestTree
