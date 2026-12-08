@@ -97,7 +97,9 @@ enough that CPU shows up as under-voltage throttling:
   of the process's total CPU. Any new outbound HTTP must share a manager the
   same way.
 - **`mackerel.interval` governs the posting rate**, defaulting to
-  `defaultMackerelInterval` (30 s). Mackerel stores service metrics at
+  `defaultMackerelInterval` (30 s) and clamped below by
+  `minimumMackerelInterval` (1 s), because the duration codec accepts zero and
+  a zero delay between passes would spin. Mackerel stores service metrics at
   one-minute resolution, so a shorter interval buys no detail and only repeats
   the round trip.
 

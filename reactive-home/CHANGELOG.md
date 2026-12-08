@@ -15,7 +15,9 @@ and this project adheres to the
   two thirds of the process's CPU time.
 - Add `mackerel.interval`, defaulting to 30 s, in place of the fixed 1.5 s
   posting rate. Mackerel stores service metrics at one-minute resolution, so
-  the old rate repeated the round trip forty times per stored point.
+  the old rate repeated the round trip forty times per stored point. The
+  configured value is clamped to at least 1 s, since the duration codec accepts
+  zero and a zero delay would spin.
 - Stop writing the Mackerel API key to the log. A failed post used to `show`
   the whole `HttpException`, including the request headers that carry the key,
   across some thirty lines; failures now render in one line without the
